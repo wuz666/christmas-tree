@@ -9,6 +9,10 @@ window.TREE_CONFIG = {
   // ===== 云函数地址（已配置） =====
   API_BASE: 'https://1428092590-fmsutifbuj.ap-guangzhou.tencentscf.com',
 
+  // ===== 手势模型地址（放在国内 COS 桶，加载比 GitHub 快很多） =====
+  // 若更换桶或目录，同步改这里即可；wasm 与模型文件都在该目录下
+  MEDIAPIPE_BASE: 'https://tree-photo-1428092590.cos.ap-guangzhou.myqcloud.com/mediapipe',
+
   // ===== 可选配置 =====
   // 访问口令：不需要在这里填写！口令保存在云函数的环境变量 SITE_PASSCODE 里。
   // 页面打开会自动询问云函数"是否需要口令"，需要时弹出输入框，校验通过后放行。
