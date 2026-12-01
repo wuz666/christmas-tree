@@ -134,6 +134,54 @@
         .pm-empty { grid-column: 1 / -1; color: rgba(212,175,55,.6); text-align: center; margin-top: 60px; font-size: 14px; }
         .pm-close { min-width: 90px; }
 
+        /* ===== 背景音乐面板 ===== */
+        #music-panel {
+            position: absolute; left: 50%; bottom: 74px; transform: translateX(-50%);
+            width: min(360px, 90vw); z-index: 160;
+            background: rgba(10, 15, 30, 0.94); border: 1px solid rgba(212, 175, 55, 0.4);
+            border-radius: 6px; padding: 16px 18px; box-sizing: border-box;
+            backdrop-filter: blur(10px); box-shadow: 0 10px 40px rgba(0,0,0,.6);
+            display: none; flex-direction: column; gap: 12px;
+        }
+        #music-panel.visible { display: flex; }
+        .mp-header { display: flex; justify-content: space-between; align-items: center; }
+        .mp-title { color: #fceea7; font-size: 13px; letter-spacing: 2px; }
+        .mp-x {
+            background: transparent; border: 1px solid rgba(212,175,55,.4); color: #d4af37;
+            border-radius: 3px; padding: 3px 9px; cursor: pointer; font-size: 12px;
+            font-family: inherit;
+        }
+        .mp-track {
+            color: rgba(212,175,55,.85); font-size: 12px; letter-spacing: .5px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            min-height: 16px;
+        }
+        .mp-row { display: flex; align-items: center; gap: 10px; }
+        .mp-play {
+            min-width: 44px; padding: 8px 0; background: rgba(212,175,55,.15);
+            border: 1px solid rgba(212,175,55,.5); border-radius: 3px;
+            color: #fceea7; cursor: pointer; font-size: 14px; font-family: inherit;
+        }
+        .mp-play:hover { background: rgba(212,175,55,.3); }
+        .mp-time { color: rgba(212,175,55,.75); font-size: 11px; min-width: 38px; text-align: center; }
+        .mp-icon { color: #d4af37; font-size: 14px; }
+        #music-panel input[type=range] {
+            -webkit-appearance: none; appearance: none; flex: 1;
+            height: 4px; background: rgba(212,175,55,.25); border-radius: 2px; outline: none;
+        }
+        #music-panel input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none; appearance: none;
+            width: 14px; height: 14px; border-radius: 50%; background: #d4af37;
+            cursor: pointer; box-shadow: 0 0 8px rgba(212,175,55,.5);
+        }
+        #music-panel input[type=range]::-moz-range-thumb {
+            width: 14px; height: 14px; border: none; border-radius: 50%;
+            background: #d4af37; cursor: pointer;
+        }
+        .mp-select {
+            width: 100%; box-sizing: border-box; text-align: center; padding: 9px;
+        }
+
         /* Typography */
         h1 { 
             color: #fceea7; font-size: 8vw; 
@@ -287,6 +335,30 @@
         <div class="pm-grid" id="pm-grid"></div>
     </div>
 
+    <!-- 背景音乐（本地播放，不上传云端） -->
+    <div id="music-panel">
+        <div class="mp-header">
+            <span class="mp-title">🎵 BACKGROUND MUSIC</span>
+            <button class="mp-x" id="mp-close" title="关闭">✕</button>
+        </div>
+        <div class="mp-track" id="mp-track">未选择音乐</div>
+        <label class="control-btn mp-select">
+            🎵 选择音乐文件
+            <input type="file" id="music-input" accept="audio/*" style="display:none">
+        </label>
+        <div class="mp-row">
+            <button class="mp-play" id="mp-play" title="播放/暂停">▶</button>
+            <input type="range" id="mp-progress" min="0" max="1000" value="0" title="播放进度">
+            <span class="mp-time" id="mp-time">0:00</span>
+        </div>
+        <div class="mp-row">
+            <span class="mp-icon">🔊</span>
+            <input type="range" id="mp-volume" min="0" max="100" value="60" title="音量">
+            <span class="mp-time" id="mp-vol-text">60%</span>
+        </div>
+    </div>
+    <audio id="bg-audio" loop preload="none"></audio>
+
     <div id="msg-box"></div>
 
     <div id="canvas-container"></div>
@@ -302,6 +374,7 @@
                     <input type="file" id="file-input" multiple accept="image/*">
                 </label>
                 <div class="control-btn" id="manage-btn" title="查看并删除云端照片">🗂 Manage Photos</div>
+                <div class="control-btn" id="music-btn" title="背景音乐与音量">🎵 Music</div>
             </div>
             <div class="hint-text">Drag to rotate • Tap photo to view • H to hide UI</div>
         </div>
@@ -394,7 +467,8 @@
             checkAuth(); // 先校验访问口令，解锁后再加载云端照片
             setupPostProcessing();
             setupEvents();
-            setupTouchAndClick(); 
+            setupTouchAndClick();
+            setupMusic();
             
             const loader = document.getElementById('loader');
             loader.style.opacity = 0;
@@ -941,6 +1015,87 @@
             updatePhotoLayout();
         }
 
+        // ===== 背景音乐（本地文件，localStorage 记住音量与曲目名） =====
+        const bgAudio = document.getElementById('bg-audio');
+        const musicInput = document.getElementById('music-input');
+        const playBtn = document.getElementById('mp-play');
+        const progressEl = document.getElementById('mp-progress');
+        const timeEl = document.getElementById('mp-time');
+        const volumeEl = document.getElementById('mp-volume');
+        const volTextEl = document.getElementById('mp-vol-text');
+        let objectUrl = null;
+
+        function fmtTime(sec) {
+            if (!isFinite(sec)) return '0:00';
+            const m = Math.floor(sec / 60);
+            const s = Math.floor(sec % 60);
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        function toggleMusicPanel() {
+            const panel = document.getElementById('music-panel');
+            panel.classList.toggle('visible');
+        }
+        function closeMusicPanel() {
+            document.getElementById('music-panel').classList.remove('visible');
+        }
+
+        function setupMusic() {
+            // 恢复上次的音量
+            const savedVol = localStorage.getItem('tree_music_volume');
+            const v = savedVol !== null ? Number(savedVol) : 60;
+            bgAudio.volume = Math.max(0, Math.min(1, v / 100));
+            volumeEl.value = v;
+            volTextEl.innerText = v + '%';
+
+            // 选文件：用 createObjectURL 本地播放，不上传
+            musicInput.addEventListener('change', () => {
+                const f = musicInput.files && musicInput.files[0];
+                if (!f) return;
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+                objectUrl = URL.createObjectURL(f);
+                bgAudio.src = objectUrl;
+                document.getElementById('mp-track').innerText = f.name;
+                bgAudio.play().then(() => {
+                    playBtn.innerText = '⏸';
+                    showMsg('开始播放：' + f.name);
+                }).catch(() => showMsg('点一下播放按钮开始播放'));
+                musicInput.value = '';
+            });
+
+            playBtn.addEventListener('click', () => {
+                if (!bgAudio.src) { showMsg('请先选择音乐文件'); return; }
+                if (bgAudio.paused) {
+                    bgAudio.play().then(() => { playBtn.innerText = '⏸'; }).catch(() => {});
+                } else {
+                    bgAudio.pause();
+                    playBtn.innerText = '▶';
+                }
+            });
+
+            // 进度：拖动跳转
+            progressEl.addEventListener('input', () => {
+                if (!isFinite(bgAudio.duration)) return;
+                bgAudio.currentTime = (Number(progressEl.value) / 1000) * bgAudio.duration;
+            });
+            bgAudio.addEventListener('timeupdate', () => {
+                if (isFinite(bgAudio.duration) && bgAudio.duration > 0) {
+                    progressEl.value = Math.round((bgAudio.currentTime / bgAudio.duration) * 1000);
+                }
+                timeEl.innerText = fmtTime(bgAudio.currentTime);
+            });
+            bgAudio.addEventListener('play', () => { playBtn.innerText = '⏸'; });
+            bgAudio.addEventListener('pause', () => { playBtn.innerText = '▶'; });
+
+            // 音量
+            volumeEl.addEventListener('input', () => {
+                const val = Number(volumeEl.value);
+                bgAudio.volume = val / 100;
+                volTextEl.innerText = val + '%';
+                localStorage.setItem('tree_music_volume', String(val));
+            });
+        }
+
         /** 把图片文件压缩成 dataURL（手机相册原图很大，压缩后上传更快也更省 COS 流量） */
         function compressImage(file) {
             return new Promise((resolve, reject) => {
@@ -1145,6 +1300,9 @@
             // 照片管理面板事件
             document.getElementById('manage-btn').addEventListener('click', openPhotoManager);
             document.getElementById('pm-close').addEventListener('click', closePhotoManager);
+            // 背景音乐面板事件
+            document.getElementById('music-btn').addEventListener('click', toggleMusicPanel);
+            document.getElementById('mp-close').addEventListener('click', closeMusicPanel);
             window.addEventListener('keydown', (e) => {
                 const key = e.key.toLowerCase();
                 if (key === 'h') {
