@@ -842,12 +842,16 @@
                 // 网络异常时保守处理：若本地已有令牌则继续，否则保持锁屏
                 authRequired = !authToken;
             }
-            if (!authRequired) { hideLock(); return; }
+            if (!authRequired) { hideLock(); loadCloudPhotos(); return; }
             if (authToken) {
-                // 有令牌先试着拉照片，成功则无需再次输入；失败(401)会自动弹锁屏
+                // 有令牌先试着访问，成功则无需再次输入；失败(401)会自动弹锁屏
                 try {
                     const probe = await cloudFetch('/photos', { cache: 'no-store' });
-                    if (probe.ok) { hideLock(); return; }
+                    if (probe.ok) {
+                        hideLock();
+                        await loadCloudPhotos(); // 关键：必须真正把云端照片挂到树上
+                        return;
+                    }
                 } catch (e) { /* 401 已由 cloudFetch 弹锁屏 */ }
             }
             showLock();
