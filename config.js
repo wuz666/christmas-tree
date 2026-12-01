@@ -7,7 +7,7 @@
  */
 window.TREE_CONFIG = {
   // ===== 云函数地址（已配置） =====
-  API_BASE: 'https://1428092590-fmsutilfuj.ap-guangzhou.tencentscf.com',
+  API_BASE: 'https://1428092590-fmsutifbuj.ap-guangzhou.tencentscf.com',
 
   // ===== 可选配置 =====
   // 是否每次打开页面自动从云端拉取照片（默认 true，实现跨设备共享的核心）
