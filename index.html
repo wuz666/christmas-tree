@@ -1465,11 +1465,23 @@
                 document.getElementById('webcam-wrapper').style.opacity = 1;
                 try { await video.play(); } catch (e) { /* autoplay 属性通常已处理 */ }
 
-                // 第 2 步：加载 AI 模型；GPU 初始化在部分浏览器会卡住，加超时降级到 CPU
+                // 第 2 步：加载 AI 模型（直接用 CPU，避免 GPU 与 CPU 并发初始化 wasm 冲突卡死）
                 camBtn.innerText = "Loading AI...";
-                debugInfo.innerText = "摄像头已打开，正在加载手势模型…";
-                const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-                handLandmarker = await createLandmarkerWithFallback(vision);
+                const loadStart = Date.now();
+                const tickTimer = setInterval(() => {
+                    debugInfo.innerText = "正在加载手势模型… " + ((Date.now() - loadStart) / 1000).toFixed(0) + "s（首次约 15MB）";
+                }, 1000);
+                let vision, landmarker;
+                try {
+                    vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+                    landmarker = await HandLandmarker.createFromOptions(vision, {
+                        baseOptions: { modelAssetPath: "./vendor/mediapipe/hand_landmarker.task", delegate: "CPU" },
+                        runningMode: "VIDEO", numHands: 1
+                    });
+                } finally {
+                    clearInterval(tickTimer);
+                }
+                handLandmarker = landmarker;
 
                 // 第 3 步：启动手势识别
                 video.addEventListener("loadeddata", predictWebcam);
@@ -1491,27 +1503,6 @@
             }
         }
 
-        /** 优先 GPU，超时或失败自动降级 CPU，避免 Edge 上 GPU delegate 卡死 */
-        async function createLandmarkerWithFallback(vision) {
-            const modelPath = "./vendor/mediapipe/hand_landmarker.task";
-            // GPU：8 秒内没就绪就放弃（Promise.race 只是放弃等待，不阻断后台初始化）
-            try {
-                return await Promise.race([
-                    HandLandmarker.createFromOptions(vision, {
-                        baseOptions: { modelAssetPath: modelPath, delegate: "GPU" },
-                        runningMode: "VIDEO", numHands: 1
-                    }),
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('GPU timeout')), 8000))
-                ]);
-            } catch (e) {
-                console.warn('GPU delegate failed, fallback to CPU:', e);
-                debugInfo.innerText = "GPU 加速不可用，正在用 CPU 模式加载…";
-            }
-            return await HandLandmarker.createFromOptions(vision, {
-                baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
-                runningMode: "VIDEO", numHands: 1
-            });
-        }
 // <!--
 //   - @Project: Grand Luxury Tree - Christmas Edition (Touch & Gesture & Stats)
 //   - @Author: wp/electronicminer
