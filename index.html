@@ -10,7 +10,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Grand Luxury Tree - Christmas Edition</title>
+    <title>Lian Ting's Diary ❤️</title>
     
     <!-- 云端配置：部署后只需改 config.js 里的 API_BASE -->
     <script src="./config.js"></script>
@@ -181,6 +181,30 @@
         .mp-select {
             width: 100%; box-sizing: border-box; text-align: center; padding: 9px;
         }
+        .mp-select.uploading { opacity: .6; pointer-events: none; }
+        .mp-list-title {
+            color: rgba(212,175,55,.85); font-size: 12px; letter-spacing: 1px;
+            margin-top: 4px; padding-top: 10px; border-top: 1px solid rgba(212,175,55,.2);
+        }
+        .mp-list { max-height: 180px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+        .mp-item {
+            display: flex; align-items: center; gap: 8px; padding: 7px 4px;
+            border-bottom: 1px solid rgba(212,175,55,.12);
+        }
+        .mp-item:last-child { border-bottom: none; }
+        .mp-item-name {
+            flex: 1; min-width: 0; color: #fceea7; font-size: 12px;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            cursor: pointer;
+        }
+        .mp-item-name:hover { color: #fff; }
+        .mp-item.playing { color: #ffd700; }
+        .mp-item-del {
+            background: transparent; border: 1px solid rgba(255,120,120,.4);
+            color: #ff9a9a; border-radius: 3px; padding: 3px 8px;
+            cursor: pointer; font-size: 11px; font-family: inherit;
+        }
+        .mp-empty { color: rgba(212,175,55,.5); font-size: 12px; padding: 10px 4px; }
 
         /* Typography */
         h1 { 
@@ -319,7 +343,7 @@
     <!-- 访问口令锁屏：口令在云函数校验，网页源码里没有任何口令 -->
     <div id="lock-screen">
         <div class="lock-icon">🎄</div>
-        <h2 class="lock-title">Merry Christmas</h2>
+        <h2 class="lock-title">Lian Ting's Diary ❤️</h2>
         <div class="lock-sub">请输入访问口令</div>
         <input type="password" id="passcode-input" placeholder="口令" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button id="unlock-btn">解 锁</button>
@@ -342,8 +366,8 @@
             <button class="mp-x" id="mp-close" title="关闭">✕</button>
         </div>
         <div class="mp-track" id="mp-track">未选择音乐</div>
-        <label class="control-btn mp-select">
-            🎵 选择音乐文件
+        <label class="control-btn mp-select" id="music-upload-label">
+            ☁️ 上传音乐到云端（所有设备可听）
             <input type="file" id="music-input" accept="audio/*" style="display:none">
         </label>
         <div class="mp-row">
@@ -356,15 +380,17 @@
             <input type="range" id="mp-volume" min="0" max="100" value="60" title="音量">
             <span class="mp-time" id="mp-vol-text">60%</span>
         </div>
+        <div class="mp-list-title">云端音乐 <span id="music-count"></span></div>
+        <div class="mp-list" id="music-list"></div>
     </div>
-    <audio id="bg-audio" loop preload="none"></audio>
+    <audio id="bg-audio" loop preload="none" crossorigin="anonymous"></audio>
 
     <div id="msg-box"></div>
 
     <div id="canvas-container"></div>
 
     <div id="ui-layer">
-        <h1>Merry Christmas</h1>
+        <h1>Lian Ting's Diary ❤️</h1>
         
         <div class="controls-wrapper">
             <div class="btn-group">
@@ -1015,7 +1041,7 @@
             updatePhotoLayout();
         }
 
-        // ===== 背景音乐（本地文件，localStorage 记住音量与曲目名） =====
+        // ===== 背景音乐（云端共享 + 本地音量记忆） =====
         const bgAudio = document.getElementById('bg-audio');
         const musicInput = document.getElementById('music-input');
         const playBtn = document.getElementById('mp-play');
@@ -1023,7 +1049,12 @@
         const timeEl = document.getElementById('mp-time');
         const volumeEl = document.getElementById('mp-volume');
         const volTextEl = document.getElementById('mp-vol-text');
-        let objectUrl = null;
+        const musicListEl = document.getElementById('music-list');
+        const musicCountEl = document.getElementById('music-count');
+        const uploadLabel = document.getElementById('music-upload-label');
+        let musicList = [];      // 云端音乐清单
+        let currentMusicKey = ''; // 正在播放的云端音乐 key
+        const MAX_MUSIC_BYTES = 30 * 1024 * 1024;
 
         function fmtTime(sec) {
             if (!isFinite(sec)) return '0:00';
@@ -1034,7 +1065,9 @@
 
         function toggleMusicPanel() {
             const panel = document.getElementById('music-panel');
+            const opening = !panel.classList.contains('visible');
             panel.classList.toggle('visible');
+            if (opening && typeof loadMusicList === 'function') loadMusicList(); // 打开时刷新云端列表
         }
         function closeMusicPanel() {
             document.getElementById('music-panel').classList.remove('visible');
@@ -1048,19 +1081,40 @@
             volumeEl.value = v;
             volTextEl.innerText = v + '%';
 
-            // 选文件：用 createObjectURL 本地播放，不上传
-            musicInput.addEventListener('change', () => {
+            // 选文件：向云函数申请直传地址，PUT 到 COS，成功后刷新云端列表
+            musicInput.addEventListener('change', async () => {
                 const f = musicInput.files && musicInput.files[0];
-                if (!f) return;
-                if (objectUrl) URL.revokeObjectURL(objectUrl);
-                objectUrl = URL.createObjectURL(f);
-                bgAudio.src = objectUrl;
-                document.getElementById('mp-track').innerText = f.name;
-                bgAudio.play().then(() => {
-                    playBtn.innerText = '⏸';
-                    showMsg('开始播放：' + f.name);
-                }).catch(() => showMsg('点一下播放按钮开始播放'));
                 musicInput.value = '';
+                if (!f) return;
+                if (!isCloudConfigured()) { showMsg('云端未配置，无法上传音乐'); return; }
+                if (f.size > MAX_MUSIC_BYTES) { showMsg('音乐超过 30MB，请换一首小一点的'); return; }
+                uploadLabel.classList.add('uploading');
+                try {
+                    showMsg('正在上传音乐…');
+                    // 1) 申请直传地址
+                    const signRes = await cloudFetch('/music/sign', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ name: f.name, mime: f.type || 'audio/mpeg', size: f.size }),
+                    });
+                    const signJson = await signRes.json();
+                    if (!signJson.ok) throw new Error(signJson.error || '申请上传失败');
+                    // 2) 直接 PUT 到 COS
+                    const putRes = await fetch(signJson.data.uploadUrl, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': signJson.data.mime },
+                        body: f,
+                    });
+                    if (!putRes.ok) throw new Error('上传失败（' + putRes.status + '）');
+                    showMsg('上传成功，所有设备都能听到了');
+                    await loadMusicList();
+                    // 上传完自动播放这首
+                    playCloudMusic(signJson.data.key, signJson.data.playUrl, f.name);
+                } catch (e) {
+                    showMsg('上传失败：' + (e.message || '网络错误'));
+                } finally {
+                    uploadLabel.classList.remove('uploading');
+                }
             });
 
             playBtn.addEventListener('click', () => {
@@ -1094,6 +1148,97 @@
                 volTextEl.innerText = val + '%';
                 localStorage.setItem('tree_music_volume', String(val));
             });
+
+            // 打开面板时加载云端列表
+            loadMusicList();
+        }
+
+        /** 拉取云端音乐清单并渲染列表 */
+        async function loadMusicList() {
+            if (!isCloudConfigured()) {
+                musicListEl.innerHTML = '<div class="mp-empty">云端未配置</div>';
+                return;
+            }
+            try {
+                const res = await cloudFetch('/musics', { cache: 'no-store' });
+                const json = await res.json();
+                if (!json.ok || !Array.isArray(json.data.musics)) throw new Error(json.error || '清单格式错误');
+                musicList = json.data.musics;
+                musicCountEl.innerText = `（${musicList.length}）`;
+                if (!musicList.length) {
+                    musicListEl.innerHTML = '<div class="mp-empty">还没有音乐，上传第一首吧</div>';
+                    return;
+                }
+                musicListEl.innerHTML = '';
+                musicList.forEach((m) => {
+                    const row = document.createElement('div');
+                    row.className = 'mp-item' + (m.key === currentMusicKey ? ' playing' : '');
+                    const name = document.createElement('span');
+                    name.className = 'mp-item-name';
+                    name.dataset.key = m.key;
+                    name.innerText = (m.key === currentMusicKey ? '▶ ' : '♪ ') + m.name;
+                    name.title = m.name;
+                    name.addEventListener('click', () => playCloudMusic(m.key, m.url, m.name));
+                    const del = document.createElement('button');
+                    del.className = 'mp-item-del';
+                    del.innerText = '删除';
+                    del.addEventListener('click', () => deleteCloudMusic(m.key, row));
+                    row.appendChild(name);
+                    row.appendChild(del);
+                    musicListEl.appendChild(row);
+                });
+            } catch (e) {
+                musicListEl.innerHTML = '<div class="mp-empty">加载失败：' + (e.message || '网络错误') + '</div>';
+            }
+        }
+
+        /** 播放一首云端音乐 */
+        function playCloudMusic(key, url, name) {
+            currentMusicKey = key;
+            document.getElementById('mp-track').innerText = name;
+            bgAudio.src = url;
+            bgAudio.play().then(() => {
+                playBtn.innerText = '⏸';
+                showMsg('正在播放：' + name);
+            }).catch(() => showMsg('点一下播放按钮开始播放'));
+            // 更新列表高亮
+            Array.from(musicListEl.children).forEach((row) => {
+                const nm = row.querySelector('.mp-item-name');
+                if (!nm) return;
+                const isCurrent = nm.dataset.key === key;
+                if (isCurrent) {
+                    row.classList.add('playing');
+                    nm.innerText = '▶ ' + nm.innerText.replace(/^[▶♪]\s*/, '');
+                } else {
+                    row.classList.remove('playing');
+                    nm.innerText = '♪ ' + nm.innerText.replace(/^[▶♪]\s*/, '');
+                }
+            });
+        }
+
+        /** 删除一首云端音乐（二次确认） */
+        async function deleteCloudMusic(key, row) {
+            if (!window.confirm('确定删除这首云端音乐吗？所有设备都将无法播放。')) return;
+            try {
+                const res = await cloudFetch('/music?key=' + encodeURIComponent(key), { method: 'DELETE' });
+                const json = await res.json();
+                if (!json.ok) throw new Error(json.error || '删除失败');
+                if (currentMusicKey === key) {
+                    bgAudio.pause();
+                    bgAudio.src = '';
+                    currentMusicKey = '';
+                    document.getElementById('mp-track').innerText = '未选择音乐';
+                }
+                row.remove();
+                musicList = musicList.filter((m) => m.key !== key);
+                musicCountEl.innerText = `（${musicList.length}）`;
+                if (!musicList.length) {
+                    musicListEl.innerHTML = '<div class="mp-empty">还没有音乐，上传第一首吧</div>';
+                }
+                showMsg('已删除音乐');
+            } catch (e) {
+                showMsg('删除失败：' + (e.message || '网络错误'));
+            }
         }
 
         /** 把图片文件压缩成 dataURL（手机相册原图很大，压缩后上传更快也更省 COS 流量） */
