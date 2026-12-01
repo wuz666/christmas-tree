@@ -465,7 +465,7 @@
             touch: { active: false, startX: 0, startY: 0, lastX: 0, lastY: 0 }
         };
 
-        let scene, camera, renderer, composer;
+        let scene, camera, renderer, composer, bloomPass;
         let mainGroup; 
         let clock = new THREE.Clock();
         let particleSystem = []; 
@@ -626,7 +626,7 @@
 
         function setupPostProcessing() {
             const renderScene = new RenderPass(scene, camera);
-            const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+            bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
             bloomPass.threshold = 0.65; bloomPass.strength = 0.5; bloomPass.radius = 0.4;
             composer = new EffectComposer(renderer);
             composer.addPass(renderScene);
@@ -1612,6 +1612,11 @@
             mainGroup.rotation.x = STATE.rotation.x;
             particleSystem.forEach(p => p.update(dt, STATE.mode, STATE.focusTarget));
             updateSnow();
+            // 聚焦看照片时减弱泛光，避免白底照片被烧白看不清；退出聚焦平滑恢复
+            if (bloomPass) {
+                const targetStrength = STATE.mode === 'FOCUS' && STATE.focusTarget ? 0.06 : 0.5;
+                bloomPass.strength += (targetStrength - bloomPass.strength) * Math.min(1, dt * 5);
+            }
             composer.render();
         }
 // <!--
