@@ -188,22 +188,31 @@
         }
         .mp-list { max-height: 180px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
         .mp-item {
-            display: flex; align-items: center; gap: 8px; padding: 7px 4px;
+            display: flex; align-items: center; gap: 6px; padding: 7px 4px;
             border-bottom: 1px solid rgba(212,175,55,.12);
         }
         .mp-item:last-child { border-bottom: none; }
+        .mp-item.is-bg { background: rgba(212,175,55,.08); border-radius: 4px; }
         .mp-item-name {
             flex: 1; min-width: 0; color: #fceea7; font-size: 12px;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
             cursor: pointer;
         }
         .mp-item-name:hover { color: #fff; }
-        .mp-item.playing { color: #ffd700; }
+        .mp-item.playing .mp-item-name { color: #ffd700; }
+        .mp-item-btn {
+            background: transparent; border: 1px solid rgba(212,175,55,.4);
+            color: #d4af37; border-radius: 3px; padding: 3px 7px;
+            cursor: pointer; font-size: 11px; font-family: inherit; white-space: nowrap;
+        }
+        .mp-item-btn:hover { background: rgba(212,175,55,.18); }
+        .mp-item-btn.is-bg { background: rgba(212,175,55,.25); color: #fff2b8; }
         .mp-item-del {
             background: transparent; border: 1px solid rgba(255,120,120,.4);
-            color: #ff9a9a; border-radius: 3px; padding: 3px 8px;
-            cursor: pointer; font-size: 11px; font-family: inherit;
+            color: #ff9a9a; border-radius: 3px; padding: 3px 7px;
+            cursor: pointer; font-size: 11px; font-family: inherit; white-space: nowrap;
         }
+        .mp-hint { color: rgba(212,175,55,.55); font-size: 11px; padding: 0 2px; }
         .mp-empty { color: rgba(212,175,55,.5); font-size: 12px; padding: 10px 4px; }
 
         /* Typography */
@@ -381,6 +390,7 @@
             <span class="mp-time" id="mp-vol-text">60%</span>
         </div>
         <div class="mp-list-title">云端音乐 <span id="music-count"></span></div>
+        <div class="mp-hint">点「设为背景」后，每次打开都会自动循环播放这首</div>
         <div class="mp-list" id="music-list"></div>
     </div>
     <audio id="bg-audio" loop preload="none" crossorigin="anonymous"></audio>
@@ -913,6 +923,7 @@
                 }
                 hideLock();
                 loadCloudPhotos(); // 解锁后加载云端照片
+                autoStartBackgroundMusic(); // 解锁即用户交互，可安全播放背景音乐
             } catch (e) {
                 err.innerText = e.message || '网络错误，请稍后再试';
                 input.value = '';
@@ -942,7 +953,7 @@
                 // 网络异常时保守处理：若本地已有令牌则继续，否则保持锁屏
                 authRequired = !authToken;
             }
-            if (!authRequired) { hideLock(); loadCloudPhotos(); return; }
+            if (!authRequired) { hideLock(); loadCloudPhotos(); autoStartBackgroundMusic(); return; }
             if (authToken) {
                 // 有令牌先试着访问，成功则无需再次输入；失败(401)会自动弹锁屏
                 try {
@@ -950,6 +961,7 @@
                     if (probe.ok) {
                         hideLock();
                         await loadCloudPhotos(); // 关键：必须真正把云端照片挂到树上
+                        autoStartBackgroundMusic(); // 已有令牌：尝试自动播放（被拦截则等首次点击）
                         return;
                     }
                 } catch (e) { /* 401 已由 cloudFetch 弹锁屏 */ }
@@ -1054,6 +1066,8 @@
         const uploadLabel = document.getElementById('music-upload-label');
         let musicList = [];      // 云端音乐清单
         let currentMusicKey = ''; // 正在播放的云端音乐 key
+        const BG_KEY_STORAGE = 'tree_bg_music_key'; // 本地记住的背景音乐 key
+        let bgAutoStarted = false; // 本次会话是否已尝试自动播放（避免重复）
         const MAX_MUSIC_BYTES = 30 * 1024 * 1024;
 
         function fmtTime(sec) {
@@ -1108,8 +1122,12 @@
                     if (!putRes.ok) throw new Error('上传失败（' + putRes.status + '）');
                     showMsg('上传成功，所有设备都能听到了');
                     await loadMusicList();
-                    // 上传完自动播放这首
-                    playCloudMusic(signJson.data.key, signJson.data.playUrl, f.name);
+                    // 若还没设过背景音乐，把这首自动设为背景；否则仅试听
+                    if (!localStorage.getItem(BG_KEY_STORAGE)) {
+                        setBackgroundMusic(signJson.data.key, signJson.data.playUrl, f.name);
+                    } else {
+                        playCloudMusic(signJson.data.key, signJson.data.playUrl, f.name);
+                    }
                 } catch (e) {
                     showMsg('上传失败：' + (e.message || '网络错误'));
                 } finally {
@@ -1170,20 +1188,26 @@
                     return;
                 }
                 musicListEl.innerHTML = '';
+                const bgKey = localStorage.getItem(BG_KEY_STORAGE) || '';
                 musicList.forEach((m) => {
                     const row = document.createElement('div');
-                    row.className = 'mp-item' + (m.key === currentMusicKey ? ' playing' : '');
+                    row.className = 'mp-item' + (m.key === bgKey ? ' is-bg' : '');
                     const name = document.createElement('span');
                     name.className = 'mp-item-name';
                     name.dataset.key = m.key;
-                    name.innerText = (m.key === currentMusicKey ? '▶ ' : '♪ ') + m.name;
-                    name.title = m.name;
+                    name.innerText = (m.key === bgKey ? '★ ' : '♪ ') + m.name;
+                    name.title = m.name + '（点名字试听）';
                     name.addEventListener('click', () => playCloudMusic(m.key, m.url, m.name));
+                    const setBg = document.createElement('button');
+                    setBg.className = 'mp-item-btn' + (m.key === bgKey ? ' is-bg' : '');
+                    setBg.innerText = m.key === bgKey ? '★ 背景' : '设为背景';
+                    setBg.addEventListener('click', () => setBackgroundMusic(m.key, m.url, m.name));
                     const del = document.createElement('button');
                     del.className = 'mp-item-del';
                     del.innerText = '删除';
                     del.addEventListener('click', () => deleteCloudMusic(m.key, row));
                     row.appendChild(name);
+                    row.appendChild(setBg);
                     row.appendChild(del);
                     musicListEl.appendChild(row);
                 });
@@ -1192,7 +1216,7 @@
             }
         }
 
-        /** 播放一首云端音乐 */
+        /** 播放一首云端音乐（仅试听，不改变背景音乐设定） */
         function playCloudMusic(key, url, name) {
             currentMusicKey = key;
             document.getElementById('mp-track').innerText = name;
@@ -1201,17 +1225,83 @@
                 playBtn.innerText = '⏸';
                 showMsg('正在播放：' + name);
             }).catch(() => showMsg('点一下播放按钮开始播放'));
-            // 更新列表高亮
+            refreshMusicListHighlight();
+        }
+
+        /** 设为背景音乐：记住 key，立即播放，且以后每次打开都自动循环 */
+        function setBackgroundMusic(key, url, name) {
+            localStorage.setItem(BG_KEY_STORAGE, key);
+            currentMusicKey = key;
+            document.getElementById('mp-track').innerText = '★ ' + name;
+            bgAudio.src = url;
+            bgAutoStarted = true;
+            bgAudio.play().then(() => {
+                playBtn.innerText = '⏸';
+                showMsg('已设为背景音乐，以后打开自动循环播放');
+            }).catch(() => showMsg('已设为背景音乐，点一下播放开始'));
+            refreshMusicListHighlight();
+        }
+
+        /** 进入页面后自动播放已设定的背景音乐（需在用户交互之后调用） */
+        async function autoStartBackgroundMusic() {
+            if (bgAutoStarted) return;
+            const key = localStorage.getItem(BG_KEY_STORAGE) || '';
+            if (!key) return;
+            if (!musicList.length && isCloudConfigured()) {
+                try {
+                    const res = await cloudFetch('/musics', { cache: 'no-store' });
+                    const json = await res.json();
+                    if (json.ok && Array.isArray(json.data.musics)) musicList = json.data.musics;
+                } catch (e) { /* 静默失败，等用户交互时再试 */ }
+            }
+            const song = musicList.find((m) => m.key === key);
+            if (!song) return; // 背景音乐可能已被删除
+            bgAutoStarted = true;
+            currentMusicKey = key;
+            document.getElementById('mp-track').innerText = '★ ' + song.name;
+            bgAudio.src = song.url;
+            bgAudio.play().then(() => {
+                playBtn.innerText = '⏸';
+            }).catch(() => {
+                // 浏览器拦截自动播放：等用户第一次点击页面再启动
+                bgAutoStarted = false;
+                attachFirstInteractionToPlay();
+            });
+            refreshMusicListHighlight();
+        }
+
+        /** 兜底：浏览器不允许纯自动播放时，用户第一次点页面就开始播放 */
+        function attachFirstInteractionToPlay() {
+            if (window.__bgFirstInteractionBound) return;
+            window.__bgFirstInteractionBound = true;
+            const kick = () => {
+                if (!bgAudio.src || !bgAudio.paused) return;
+                bgAudio.play().then(() => {
+                    playBtn.innerText = '⏸';
+                    bgAutoStarted = true;
+                }).catch(() => {});
+            };
+            document.addEventListener('pointerdown', kick, { once: true });
+            document.addEventListener('keydown', kick, { once: true });
+        }
+
+        /** 刷新列表高亮：★ 表示背景音乐，▶ 表示正在播放/试听 */
+        function refreshMusicListHighlight() {
+            const bgKey = localStorage.getItem(BG_KEY_STORAGE) || '';
             Array.from(musicListEl.children).forEach((row) => {
                 const nm = row.querySelector('.mp-item-name');
                 if (!nm) return;
-                const isCurrent = nm.dataset.key === key;
-                if (isCurrent) {
-                    row.classList.add('playing');
-                    nm.innerText = '▶ ' + nm.innerText.replace(/^[▶♪]\s*/, '');
-                } else {
-                    row.classList.remove('playing');
-                    nm.innerText = '♪ ' + nm.innerText.replace(/^[▶♪]\s*/, '');
+                const key = nm.dataset.key;
+                const isBg = key === bgKey;
+                row.classList.toggle('is-bg', isBg);
+                row.classList.toggle('playing', key === currentMusicKey);
+                const base = nm.dataset.name || nm.innerText.replace(/^[★▶♪]\s*/, '');
+                nm.dataset.name = base;
+                nm.innerText = (isBg ? '★ ' : key === currentMusicKey ? '▶ ' : '♪ ') + base;
+                const sb = row.querySelector('.mp-item-btn');
+                if (sb) {
+                    sb.innerText = isBg ? '★ 背景' : '设为背景';
+                    sb.classList.toggle('is-bg', isBg);
                 }
             });
         }
@@ -1223,10 +1313,14 @@
                 const res = await cloudFetch('/music?key=' + encodeURIComponent(key), { method: 'DELETE' });
                 const json = await res.json();
                 if (!json.ok) throw new Error(json.error || '删除失败');
+                if (localStorage.getItem(BG_KEY_STORAGE) === key) {
+                    localStorage.removeItem(BG_KEY_STORAGE);
+                }
                 if (currentMusicKey === key) {
                     bgAudio.pause();
                     bgAudio.src = '';
                     currentMusicKey = '';
+                    bgAutoStarted = false;
                     document.getElementById('mp-track').innerText = '未选择音乐';
                 }
                 row.remove();
