@@ -774,8 +774,17 @@
             if (!isCloudConfigured()) { hideLock(); return; }
             try {
                 const res = await fetch(API_BASE + '/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-                const json = await res.json();
-                authRequired = json.data && json.data.authEnabled !== false;
+                let json = {};
+                try { json = await res.json(); } catch (e) { /* 非 JSON 响应按状态码判断 */ }
+                if (json.data && typeof json.data.authEnabled === 'boolean') {
+                    // 新版云函数：明确返回是否需要口令
+                    authRequired = json.data.authEnabled;
+                } else if (res.status === 401) {
+                    // 兼容：云函数把"空口令探测"当成校验失败返回 401，说明口令已启用
+                    authRequired = true;
+                } else {
+                    authRequired = !authToken;
+                }
             } catch (e) {
                 // 网络异常时保守处理：若本地已有令牌则继续，否则保持锁屏
                 authRequired = !authToken;
