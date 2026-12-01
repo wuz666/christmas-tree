@@ -1447,34 +1447,70 @@
             setTimeout(() => { box.style.display = 'none'; }, 3000);
         }
 
+        let camInitializing = false; // 防止重复点击重复申请摄像头
         async function initMediaPipe() {
-            if (isCameraRunning) return;
-            camBtn.innerText = "Initializing...";
-            debugInfo.innerText = "Loading AI models...";
+            if (isCameraRunning || camInitializing) return;
+            camInitializing = true;
             video = document.getElementById('webcam');
             try {
-                const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
-                handLandmarker = await HandLandmarker.createFromOptions(vision, {
-                    baseOptions: { modelAssetPath: "./vendor/mediapipe/hand_landmarker.task", delegate: "GPU" },
-                    runningMode: "VIDEO", numHands: 1
-                });
+                // 第 1 步：先请求摄像头并立刻显示预览，让用户马上看到反馈
+                camBtn.innerText = "Requesting camera...";
+                debugInfo.innerText = "请在浏览器弹窗中允许使用摄像头";
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    throw Object.assign(new Error('camera unavailable'), { name: 'NotSupportedError' });
+                }
                 const constraints = { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } } };
                 const stream = await navigator.mediaDevices.getUserMedia(constraints);
                 video.srcObject = stream;
-                video.addEventListener("loadeddata", predictWebcam);
                 document.getElementById('webcam-wrapper').style.opacity = 1;
+                try { await video.play(); } catch (e) { /* autoplay 属性通常已处理 */ }
+
+                // 第 2 步：加载 AI 模型；GPU 初始化在部分浏览器会卡住，加超时降级到 CPU
+                camBtn.innerText = "Loading AI...";
+                debugInfo.innerText = "摄像头已打开，正在加载手势模型…";
+                const vision = await FilesetResolver.forVisionTasks("./vendor/mediapipe/wasm");
+                handLandmarker = await createLandmarkerWithFallback(vision);
+
+                // 第 3 步：启动手势识别
+                video.addEventListener("loadeddata", predictWebcam);
+                if (video.readyState >= 2) predictWebcam(); // 流可能已就绪，直接启动
                 debugInfo.innerText = "Gesture Active: Show Hand";
                 camBtn.innerText = "Gesture Active";
                 camBtn.classList.add('active');
                 isCameraRunning = true;
             } catch(e) {
                 console.warn("Camera error:", e);
-                let msg = "Camera Error: " + e.name;
-                if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') msg = "Please allow camera access!";
-                else if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') msg = "HTTPS required for camera!";
+                let msg = "Camera Error: " + (e && e.name ? e.name : e);
+                if (e && (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError')) msg = "请在浏览器地址栏允许摄像头权限后重试";
+                else if (e && e.name === 'NotFoundError') msg = "未检测到摄像头设备";
+                else if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') msg = "摄像头需要 HTTPS（当前站点已是 https，请检查浏览器设置）";
                 debugInfo.innerText = msg; showMsg(msg);
                 camBtn.innerText = "Retry Camera";
+            } finally {
+                camInitializing = false;
             }
+        }
+
+        /** 优先 GPU，超时或失败自动降级 CPU，避免 Edge 上 GPU delegate 卡死 */
+        async function createLandmarkerWithFallback(vision) {
+            const modelPath = "./vendor/mediapipe/hand_landmarker.task";
+            // GPU：8 秒内没就绪就放弃（Promise.race 只是放弃等待，不阻断后台初始化）
+            try {
+                return await Promise.race([
+                    HandLandmarker.createFromOptions(vision, {
+                        baseOptions: { modelAssetPath: modelPath, delegate: "GPU" },
+                        runningMode: "VIDEO", numHands: 1
+                    }),
+                    new Promise((_, reject) => setTimeout(() => reject(new Error('GPU timeout')), 8000))
+                ]);
+            } catch (e) {
+                console.warn('GPU delegate failed, fallback to CPU:', e);
+                debugInfo.innerText = "GPU 加速不可用，正在用 CPU 模式加载…";
+            }
+            return await HandLandmarker.createFromOptions(vision, {
+                baseOptions: { modelAssetPath: modelPath, delegate: "CPU" },
+                runningMode: "VIDEO", numHands: 1
+            });
         }
 // <!--
 //   - @Project: Grand Luxury Tree - Christmas Edition (Touch & Gesture & Stats)
