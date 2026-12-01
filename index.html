@@ -61,6 +61,40 @@
         }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 
+        /* ===== 访问口令锁屏 ===== */
+        #lock-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle at center, #0f2027 0%, #050d1a 100%);
+            z-index: 200;
+            display: none; flex-direction: column; align-items: center; justify-content: center;
+            padding: 24px; box-sizing: border-box; text-align: center;
+        }
+        #lock-screen.visible { display: flex; }
+        .lock-icon { font-size: 48px; margin-bottom: 10px; filter: drop-shadow(0 0 20px rgba(212,175,55,.5)); }
+        .lock-title {
+            color: #fceea7; font-size: 22px; letter-spacing: 4px; margin: 0 0 8px;
+            text-shadow: 0 0 30px rgba(252,238,167,.4);
+        }
+        .lock-sub { color: rgba(212,175,55,.75); font-size: 12px; letter-spacing: 2px; margin-bottom: 28px; }
+        #passcode-input {
+            width: min(300px, 80vw); padding: 14px 16px; font-size: 16px;
+            color: #fceea7; background: rgba(255,255,255,.05);
+            border: 1px solid rgba(212,175,55,.4); border-radius: 4px;
+            outline: none; text-align: center; letter-spacing: 6px;
+            font-family: inherit;
+        }
+        #passcode-input:focus { border-color: #d4af37; box-shadow: 0 0 18px rgba(212,175,55,.25); }
+        #passcode-input::placeholder { color: rgba(212,175,55,.35); letter-spacing: 2px; }
+        #unlock-btn {
+            margin-top: 16px; width: min(300px, 80vw); padding: 14px;
+            color: #050d1a; background: linear-gradient(135deg, #d4af37, #fceea7);
+            border: none; border-radius: 4px; font-size: 15px; font-weight: bold;
+            letter-spacing: 4px; cursor: pointer; font-family: inherit;
+            transition: opacity .2s ease;
+        }
+        #unlock-btn:disabled { opacity: .5; cursor: wait; }
+        #lock-error { min-height: 20px; margin-top: 14px; color: #ff8a8a; font-size: 13px; letter-spacing: 1px; }
+
         /* Typography */
         h1 { 
             color: #fceea7; font-size: 8vw; 
@@ -194,7 +228,17 @@
         <div class="spinner"></div>
         <div class="loader-text">Loading Memories</div>
     </div>
-    
+
+    <!-- 访问口令锁屏：口令在云函数校验，网页源码里没有任何口令 -->
+    <div id="lock-screen">
+        <div class="lock-icon">🎄</div>
+        <h2 class="lock-title">Merry Christmas</h2>
+        <div class="lock-sub">请输入访问口令</div>
+        <input type="password" id="passcode-input" placeholder="口令" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="unlock-btn">解 锁</button>
+        <div id="lock-error"></div>
+    </div>
+
     <div id="msg-box"></div>
 
     <div id="canvas-container"></div>
@@ -298,7 +342,7 @@
             createParticles(); 
             createDust();
             createSnow();
-            loadCloudPhotos();
+            checkAuth(); // 先校验访问口令，解锁后再加载云端照片
             setupPostProcessing();
             setupEvents();
             setupTouchAndClick(); 
@@ -658,6 +702,95 @@
         const API_BASE = (CLOUD.API_BASE || '').replace(/\/+$/, '');
         const isCloudConfigured = () => /^https?:\/\//.test(API_BASE) && !API_BASE.includes('YOUR-API-GATEWAY-URL');
 
+        // ===== 访问口令 / 令牌（令牌只存在当前会话，不写进源码、不落盘） =====
+        const TOKEN_KEY = 'tree_auth_token';
+        let authToken = sessionStorage.getItem(TOKEN_KEY) || '';
+        let authRequired = !!CLOUD.AUTH_REQUIRED; // 由 /auth 的返回校正，默认按配置来
+
+        /** 带令牌的统一请求封装；遇到 401 自动弹锁屏 */
+        async function cloudFetch(path, options = {}) {
+            const opts = Object.assign({}, options);
+            opts.headers = Object.assign({}, options.headers || {});
+            if (authToken) opts.headers['X-Auth-Token'] = authToken;
+            const res = await fetch(API_BASE + path, opts);
+            if (res.status === 401) {
+                authToken = '';
+                sessionStorage.removeItem(TOKEN_KEY);
+                showLock('口令已失效，请重新输入');
+                const e = new Error('需要访问口令'); e.code = 401; throw e;
+            }
+            return res;
+        }
+
+        /** 显示 / 隐藏锁屏 */
+        function showLock(errText) {
+            const screen = document.getElementById('lock-screen');
+            if (!screen) return;
+            screen.classList.add('visible');
+            const err = document.getElementById('lock-error');
+            if (err) err.innerText = errText || '';
+            const input = document.getElementById('passcode-input');
+            if (input) setTimeout(() => input.focus(), 50);
+        }
+        function hideLock() {
+            const screen = document.getElementById('lock-screen');
+            if (screen) screen.classList.remove('visible');
+        }
+
+        /** 提交口令到云函数校验，成功保存令牌并继续加载照片 */
+        async function submitPasscode() {
+            const input = document.getElementById('passcode-input');
+            const btn = document.getElementById('unlock-btn');
+            const err = document.getElementById('lock-error');
+            const passcode = (input.value || '').trim();
+            if (!passcode) { err.innerText = '请输入口令'; return; }
+            btn.disabled = true; err.innerText = '';
+            try {
+                const res = await fetch(API_BASE + '/auth', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ passcode }),
+                });
+                const json = await res.json();
+                if (!json.ok) throw new Error(json.error || '校验失败');
+                authRequired = json.data.authEnabled !== false;
+                if (authRequired) {
+                    authToken = json.data.token || '';
+                    sessionStorage.setItem(TOKEN_KEY, authToken);
+                }
+                hideLock();
+                loadCloudPhotos(); // 解锁后加载云端照片
+            } catch (e) {
+                err.innerText = e.message || '网络错误，请稍后再试';
+                input.value = '';
+                input.focus();
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        /** 启动时先问一次云函数是否需要口令（口令只存服务端，前端无法预知） */
+        async function checkAuth() {
+            if (!isCloudConfigured()) { hideLock(); return; }
+            try {
+                const res = await fetch(API_BASE + '/auth', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const json = await res.json();
+                authRequired = json.data && json.data.authEnabled !== false;
+            } catch (e) {
+                // 网络异常时保守处理：若本地已有令牌则继续，否则保持锁屏
+                authRequired = !authToken;
+            }
+            if (!authRequired) { hideLock(); return; }
+            if (authToken) {
+                // 有令牌先试着拉照片，成功则无需再次输入；失败(401)会自动弹锁屏
+                try {
+                    const probe = await cloudFetch('/photos', { cache: 'no-store' });
+                    if (probe.ok) { hideLock(); return; }
+                } catch (e) { /* 401 已由 cloudFetch 弹锁屏 */ }
+            }
+            showLock();
+        }
+
         /** 把图片文件压缩成 dataURL（手机相册原图很大，压缩后上传更快也更省 COS 流量） */
         function compressImage(file) {
             return new Promise((resolve, reject) => {
@@ -710,7 +843,7 @@
                 return;
             }
             try {
-                const res = await fetch(API_BASE + '/photos', { cache: 'no-store' });
+                const res = await cloudFetch('/photos', { cache: 'no-store' });
                 const json = await res.json();
                 if (!json.ok || !Array.isArray(json.data.photos)) throw new Error(json.error || '清单格式错误');
                 const photos = json.data.photos.slice(0, CLOUD.MAX_PHOTOS || 60);
@@ -747,7 +880,7 @@
                 try {
                     showMsg('正在上传 ' + (success + 1) + '/' + images.length + '…');
                     const dataUrl = await compressImage(f);
-                    const res = await fetch(API_BASE + '/upload', {
+                    const res = await cloudFetch('/upload', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ data: dataUrl }),
@@ -854,6 +987,11 @@
             });
             document.getElementById('file-input').addEventListener('change', handleImageUpload);
             camBtn.addEventListener('click', () => { initMediaPipe(); });
+            // 口令锁屏事件
+            document.getElementById('unlock-btn').addEventListener('click', submitPasscode);
+            document.getElementById('passcode-input').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') submitPasscode();
+            });
             window.addEventListener('keydown', (e) => {
                 const key = e.key.toLowerCase();
                 if (key === 'h') {

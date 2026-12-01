@@ -10,6 +10,8 @@ window.TREE_CONFIG = {
   API_BASE: 'https://1428092590-fmsutifbuj.ap-guangzhou.tencentscf.com',
 
   // ===== 可选配置 =====
+  // 访问口令：不需要在这里填写！口令保存在云函数的环境变量 SITE_PASSCODE 里。
+  // 页面打开会自动询问云函数"是否需要口令"，需要时弹出输入框，校验通过后放行。
   // 是否每次打开页面自动从云端拉取照片（默认 true，实现跨设备共享的核心）
   AUTO_LOAD_CLOUD_PHOTOS: true,
   // 上传前是否压缩图片（默认 true，手机相册原图可能很大，压缩后上传更快）
